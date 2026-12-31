@@ -1,0 +1,90 @@
+name: BTC Scalp Lab (Single File)
+
+on:
+  schedule:
+    - cron: "19 8 * * 1"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "smoke = quick diagnostic | wfo/full = OOS validation | live = forward paper probe"
+        type: choice
+        options: [smoke, wfo, full, live]
+        default: smoke
+      minutes:
+        description: "Minutes to run when mode=live"
+        type: choice
+        options: ["60", "90", "120"]
+        default: "60"
+      start_date:
+        description: "Optional UTC start date (YYYY-MM-DD); empty uses script default"
+        type: string
+        default: ""
+      end_date:
+        description: "Optional UTC exclusive end date (YYYY-MM-DD); empty uses script default"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: btc-scalp-lab-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy==2.2.6 pandas==2.2.3 pyarrow==19.0.1 scipy==1.15.3 scikit-learn==1.6.1 PyYAML==6.0.2 requests==2.32.4 websockets==15.0.1
+
+      - name: Restore market-data cache (private repo opt-in)
+        if: ${{ github.event.repository.private && vars.ENABLE_DATA_CACHE == 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: .cache
+          key: btc-single-v1-${{ runner.os }}-${{ hashFiles('btc_scalp_lab.py') }}-${{ github.run_id }}
+          restore-keys: btc-single-v1-${{ runner.os }}-${{ hashFiles('btc_scalp_lab.py') }}-
+
+      - name: Run BTC scalp lab
+        env:
+          CHOSEN_MODE: ${{ inputs.mode || 'smoke' }}
+          PROBE_MINUTES: ${{ inputs.minutes || '60' }}
+          START_DATE: ${{ inputs.start_date }}
+          END_DATE: ${{ inputs.end_date }}
+          CRYPTOHFTDATA_API_KEY: ${{ secrets.CRYPTOHFTDATA_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ "$CHOSEN_MODE" = "live" ]; then
+            python btc_scalp_lab.py --mode live --minutes "$PROBE_MINUTES"
+          else
+            ARGS=(--mode "$CHOSEN_MODE")
+            if [ -n "$START_DATE" ]; then ARGS+=(--start "$START_DATE"); fi
+            if [ -n "$END_DATE" ]; then ARGS+=(--end "$END_DATE"); fi
+            python btc_scalp_lab.py "${ARGS[@]}"
+          fi
+
+      - name: Upload reports and evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: btc-scalp-lab-results
+          path: out/
+          if-no-files-found: ignore
+          retention-days: 7
